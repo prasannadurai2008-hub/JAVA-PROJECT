@@ -1,0 +1,12 @@
+STU101|Alice Smith|alice@university.edu|COMPUTER_SCIENCE
+GRADE|CS101|Data Structures|95.0
+GRADE|CS102|Java Programming|91.5
+END_STUDENT
+STU102|Bob Jones|bob@university.edu|INFORMATION_TECHNOLOGY
+GRADE|IT201|Web Development|42.0
+GRADE|IT202|Database Systems|46.0
+END_STUDENT
+101|prasanna|prsana@gmail.com|INFORMATION_TECHNOLOGY
+END_STUDENT
+103|Dharshn|dharshnarasu@gmail.com|INFORMATION_TECHNOLOGY
+END_STUDENT

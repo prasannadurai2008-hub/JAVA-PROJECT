@@ -1,32 +1,39 @@
 package com.erp.service;
 
+import com.erp.dao.StudentDAO;
+import com.erp.dao.StudentDAOImpl;
+import com.erp.exception.StudentNotFoundException;
 import com.erp.model.GradeRecord;
 import com.erp.model.Student;
+import com.erp.util.AuditLoggerThread;
 
-import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 
 public class StudentServiceImpl implements StudentOperations {
-    private final List<Student> studentDatabase = new ArrayList<>();
+    private final StudentDAO studentDAO = new StudentDAOImpl();
 
     @Override
     public void registerStudent(Student student) {
-        studentDatabase.add(student);
+        studentDAO.saveStudent(student);
+        AuditLoggerThread.logActionAsync("REGISTER_STUDENT_JDBC", "Registered " + student.getId());
     }
 
     @Override
     public Optional<Student> findStudentById(String id) {
-        return studentDatabase.stream()
-                .filter(s -> s.getId().equalsIgnoreCase(id))
-                .findFirst();
+        return studentDAO.getStudentById(id);
+    }
+
+    public Student getStudentOrThrow(String id) throws StudentNotFoundException {
+        return findStudentById(id)
+                .orElseThrow(() -> new StudentNotFoundException("Student with ID '" + id + "' was not found in the database."));
     }
 
     @Override
     public List<Student> getAllStudents() {
-        return new ArrayList<>(studentDatabase);
+        return studentDAO.getAllStudents();
     }
 
     @Override
@@ -43,106 +50,75 @@ public class StudentServiceImpl implements StudentOperations {
                 .orElse(0.0);
     }
 
-    // =========================================================================
-    // NOVELTY 1: SMART ACADEMIC RISK PREDICTOR
-    // =========================================================================
+    public void addGradeToStudent(String studentId, GradeRecord grade) throws StudentNotFoundException {
+        getStudentOrThrow(studentId); // Ensures student exists
+        studentDAO.addGrade(studentId, grade);
+        AuditLoggerThread.logActionAsync("ADD_GRADE_JDBC", "Added grade " + grade.courseCode() + " to " + studentId);
+    }
+
     @Override
     public String predictAcademicRisk(String studentId) {
-        Optional<Student> opt = findStudentById(studentId);
-        if (opt.isEmpty()) {
-            return "❌ Student with ID " + studentId + " was not found in the portal.";
-        }
+        try {
+            Student student = getStudentOrThrow(studentId);
+            List<GradeRecord> grades = student.getGrades();
 
-        Student student = opt.get();
-        List<GradeRecord> grades = student.getGrades();
+            if (grades.isEmpty()) return "🟡 STATUS: UNASSESSED.";
 
-        if (grades.isEmpty()) {
-            return "🟡 STATUS: UNASSESSED (No academic records/grades found).";
-        }
+            double gpa = calculateGPA(studentId);
+            long failingCourses = grades.stream().filter(g -> g.score() < 50.0).count();
 
-        double gpa = calculateGPA(studentId);
-
-        // Count courses scored below passing threshold (< 50.0) using Streams
-        long failingCourses = grades.stream()
-                .filter(g -> g.score() < 50.0)
-                .count();
-
-        // Trend Check: Check if the latest grade is dropping
-        boolean downwardTrend = false;
-        if (grades.size() >= 2) {
-            double latestScore = grades.get(grades.size() - 1).score();
-            if (latestScore < 60.0) downwardTrend = true;
-        }
-
-        // Multi-Factor Risk Matrix Assessment
-        if (gpa < 50.0 || failingCourses >= 2) {
-            return "🔴 HIGH RISK: Critical probation warning! Failed (" + failingCourses + ") core subjects. Immediate counseling needed.";
-        } else if (gpa < 65.0 || failingCourses == 1 || downwardTrend) {
-            return "🟡 MODERATE RISK: Academic performance is near warning threshold. Peer tutoring recommended.";
-        } else if (gpa >= 85.0) {
-            return "🟢 LOW RISK: Stellar academic performance! Qualified for honors track.";
-        } else {
-            return "🟢 LOW RISK: Satisfactory academic progress maintained.";
+            if (gpa < 50.0 || failingCourses >= 2) {
+                return "🔴 HIGH RISK: Critical probation warning! Failed (" + failingCourses + ") core subjects.";
+            } else if (gpa < 65.0 || failingCourses == 1) {
+                return "🟡 MODERATE RISK: Performance is near warning threshold.";
+            } else {
+                return "🟢 LOW RISK: Satisfactory progress.";
+            }
+        } catch (StudentNotFoundException e) {
+            return "❌ " + e.getMessage();
         }
     }
 
-    // =========================================================================
-    // NOVELTY 2: SCHOLARSHIP ELIGIBILITY ANALYZER
-    // =========================================================================
     @Override
     public Map<String, Object> analyzeScholarshipEligibility(String studentId) {
         Map<String, Object> report = new LinkedHashMap<>();
-        Optional<Student> opt = findStudentById(studentId);
+        try {
+            Student student = getStudentOrThrow(studentId);
+            double gpa = calculateGPA(studentId);
+            List<GradeRecord> grades = student.getGrades();
 
-        if (opt.isEmpty()) {
-            report.put("Error", "Student record not found.");
-            return report;
-        }
+            report.put("Student ID", student.getId());
+            report.put("Student Name", student.getName());
+            report.put("Cumulative Avg", String.format("%.2f%%", gpa));
 
-        Student student = opt.get();
-        double gpa = calculateGPA(studentId);
-        List<GradeRecord> grades = student.getGrades();
+            if (grades.isEmpty()) {
+                report.put("Eligibility Status", "INELIGIBLE");
+                report.put("Decision Reason", "No academic records available.");
+                return report;
+            }
 
-        report.put("Student ID", student.getId());
-        report.put("Student Name", student.getName());
-        report.put("Cumulative Avg", String.format("%.2f%%", gpa));
+            boolean hasFailingGrade = grades.stream().anyMatch(g -> g.score() < 50.0);
 
-        if (grades.isEmpty()) {
-            report.put("Eligibility Status", "INELIGIBLE");
-            report.put("Award Tier", "None");
-            report.put("Tuition Waiver", "0%");
-            report.put("Decision Reason", "No academic records available to evaluate.");
-            return report;
-        }
-
-        // Rule Check: Any failing score disqualifies scholarship
-        boolean hasFailingGrade = grades.stream().anyMatch(g -> g.score() < 50.0);
-
-        if (hasFailingGrade) {
-            report.put("Eligibility Status", "INELIGIBLE");
-            report.put("Award Tier", "None");
-            report.put("Tuition Waiver", "0%");
-            report.put("Decision Reason", "Disqualified due to failing marks in 1 or more subjects.");
-        } else if (gpa >= 90.0) {
-            report.put("Eligibility Status", "ELIGIBLE");
-            report.put("Award Tier", "President's Merit Tier 1");
-            report.put("Tuition Waiver", "100% Full Scholarship");
-            report.put("Decision Reason", "Outstanding academic excellence (GPA >= 90.0%).");
-        } else if (gpa >= 80.0) {
-            report.put("Eligibility Status", "ELIGIBLE");
-            report.put("Award Tier", "Dean's Honor Tier 2");
-            report.put("Tuition Waiver", "50% Partial Scholarship");
-            report.put("Decision Reason", "High academic standing (GPA >= 80.0%).");
-        } else if (gpa >= 75.0) {
-            report.put("Eligibility Status", "ELIGIBLE");
-            report.put("Award Tier", "Academic Advancement Grant");
-            report.put("Tuition Waiver", "25% Fee Rebate");
-            report.put("Decision Reason", "Satisfactory progress meeting minimum threshold (GPA >= 75.0%).");
-        } else {
-            report.put("Eligibility Status", "INELIGIBLE");
-            report.put("Award Tier", "None");
-            report.put("Tuition Waiver", "0%");
-            report.put("Decision Reason", "Average GPA is below the 75.0% scholarship cutoff.");
+            if (hasFailingGrade) {
+                report.put("Eligibility Status", "INELIGIBLE");
+                report.put("Award Tier", "None");
+                report.put("Tuition Waiver", "0%");
+                report.put("Decision Reason", "Disqualified due to failing marks in 1 or more subjects.");
+            } else if (gpa >= 90.0) {
+                report.put("Eligibility Status", "ELIGIBLE");
+                report.put("Award Tier", "President's Merit Tier 1");
+                report.put("Tuition Waiver", "100% Full Scholarship");
+            } else if (gpa >= 80.0) {
+                report.put("Eligibility Status", "ELIGIBLE");
+                report.put("Award Tier", "Dean's Honor Tier 2");
+                report.put("Tuition Waiver", "50% Partial Scholarship");
+            } else {
+                report.put("Eligibility Status", "INELIGIBLE");
+                report.put("Tuition Waiver", "0%");
+                report.put("Decision Reason", "Average GPA is below 75.0%.");
+            }
+        } catch (StudentNotFoundException e) {
+            report.put("Error", e.getMessage());
         }
 
         return report;
